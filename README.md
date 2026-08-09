@@ -6,6 +6,8 @@ presence, and keeps the exact source URL and evidence for every row.
 
 **Live demo:** deploy `streamlit_app.py` to Streamlit Cloud (link added on deploy).
 
+See **[GUIDE.md](GUIDE.md)** for step-by-step usage.
+
 ## What it does
 
 - **Company-agnostic.** One engine, no per-company scrapers. The same
