@@ -1,0 +1,7 @@
+streamlit>=1.40
+pandas>=2.2
+requests>=2.32
+# Optional — only needed when LLM_PROVIDER=openai is set:
+# openai>=1.30
+# Playwright is used for JS-rendered pages; install + `playwright install` if needed:
+# playwright>=1.44
