@@ -1,112 +1,78 @@
-# How to use Facility Discovery
+# How to use Facility Discovery (for the client)
 
-This guide walks through running the tool locally and using it end to end. No
-prior Python setup required beyond installing the dependencies once.
+You do not need to install anything or write code. Facility Discovery runs as a
+web app. Open the link, type a company, and get a list of that company's
+facilities.
 
-## 1. Install
+## 1. Open the app
 
-```bash
-cd facility-discovery
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-```
+Open the deployed app URL in any browser. (Your contractor will share the live
+link; it looks like `https://something.streamlit.app`.)
 
-On macOS you also need the Playwright browser once, only if you enable
-JavaScript-rendered page fetching:
+## 2. Enter a company
 
-```bash
-.venv/bin/playwright install chromium
-```
+Two boxes at the top:
 
-(Optional — the default HTTP fetch handles most company sites without it.)
+- **Company name** — optional. Type the company's name (e.g. `Acme
+  Manufacturing`) so the report is labelled clearly.
+- **Domain** — required. Type the company's website domain only, with no
+  `https://` or `www.`. Example: `acme.com`.
 
-## 2. Run the app
+## 3. Run it
 
-```bash
-.venv/bin/streamlit run streamlit_app.py
-```
+Press the **Discover facilities** button.
 
-The app opens at http://localhost:8501.
-
-## 3. Run a discovery
-
-1. Type the **company name** (e.g. `Acme Manufacturing`) — optional, used for
-   the report title.
-2. Type the **domain** (e.g. `acme.com`) — required. Do not include `https://`.
-3. Press **Discover facilities**.
-
-The engine then:
-
-- Discovers official sources for that domain (homepage, sitemap, career
-  pages, linked PDFs, common subdomains).
-- Scans up to **N official sources** (slider, default 12) and stops — it does
-  not run open-ended research.
-- Extracts facilities from each source using the reusable extractors.
-- Classifies each as Manufacturing Plant, Warehouse, Distribution Center,
-  Fulfillment Center, Office, Retail Store, R&D / Lab, or Unknown.
-- Excludes offices, retail stores, and R&D from the official list.
-- Assigns a **confidence** (high / medium / low) and a **status** (review /
-  excluded / failed) to every row.
-
-A progress bar shows how many sources have been scanned.
+A progress bar shows how many official sources have been checked. The tool only
+scans a fixed number of the company's own web pages (homepage, career pages,
+sitemaps, linked PDFs, and a few subdomains), then stops. It does not run
+endless research.
 
 ## 4. Read the results
 
-Three tabs:
+The app shows three tabs:
 
-- **Official facilities** — the substantial, reliable list. Each row shows
-  the facility name, type, address, city, confidence, the exact **source URL**
-  it came from, and the evidence snippet. Filter by type with the multiselect.
-- **Excluded** — offices / retail / R&D the system filtered out, so you can see
-  what was deliberately left off the official list.
-- **Source audit** — every source URL scanned, its status (confirmed / review
-  / failed), and any failure reason. Use this to see exactly what was checked.
+**Official facilities** — the main list. Every row is a real, officially
+supported facility (manufacturing plant, warehouse, distribution center, or
+fulfillment center). Each row shows:
 
-## 5. Export
+- Facility name
+- Type (Plant / Warehouse / Distribution Center / Fulfillment Center)
+- Address and city
+- A **confidence** level (high / medium / low) for how sure the extraction is
+- The **exact source URL** the information came from
+- A short **evidence** snippet from that page
 
-Press **Download official facilities (CSV)** to get a spreadsheet with Name,
-Type, Address, City, Region, Confidence, Status, Source URL, and Evidence —
-ready to hand to the client or load into a database.
+Use the type filter at the top to narrow the list (e.g. show only
+distribution centers).
 
-## 6. Optional: LLM mode
+**Excluded** — facilities the tool deliberately left off the official list:
+offices, retail stores, and R&D sites. Shown so you can confirm what was
+filtered out.
 
-By default the tool uses a fast, deterministic heuristic so it runs with **no
-API keys**. To upgrade classification and evidence extraction to an LLM:
+**Source audit** — every web page the tool looked at, with a status of
+confirmed, review, or failed, plus any reason a page failed. This is the
+transparency trail: you can see exactly what was checked.
 
-```bash
-export LLM_PROVIDER=openai
-export OPENAI_API_KEY=sk-...
-.venv/bin/streamlit run streamlit_app.py
-```
+## 5. Download the list
 
-Or set `LLM_PROVIDER` and `OPENAI_API_KEY` under Streamlit Cloud → Settings →
-Secrets. When a key is present, the LLM extracts facilities from each source;
-when it is absent, the heuristic runs.
+Press **Download official facilities (CSV)** to save the list as a spreadsheet
+(Excel / Google Sheets / Numbers). The CSV contains name, type, address, city,
+region, confidence, status, source URL, and evidence for every official
+facility — ready to share or load into a database.
 
-## 7. Command-line use (no UI)
+## 6. Try another company
 
-The engine is importable for batch or scheduled runs:
+Change the domain and press **Discover facilities** again. The same tool works
+for any company — there is no separate setup per client. To improve accuracy on
+a specific account, run that account's real domains as test cases and the
+contractor tunes the shared extraction rules.
 
-```python
-from app import run_discovery
+## What it does and does not do
 
-result = run_discovery(
-    domain="acme.com",
-    company="Acme Manufacturing",
-    max_sources=12,
-    use_parallel=True,
-)
-for f in result["official"]:
-    print(f.name, f.facility_type, f.city, f.source_url)
-```
-
-`result` also exposes `excluded`, `sources_scanned`, `sources_failed`, and
-`facilities` (all rows).
-
-## 8. Tuning for a new company
-
-The system is company-agnostic — there is no per-company code. To improve
-accuracy on a specific client, use that client's real domains as test cases and
-adjust the signal lists in `app/extract.py` (`OFFICIAL_SIGNALS`,
-`EXCLUDE_SIGNALS`) or the street/address patterns. The same extractors improve
-with each company rather than being rewritten per client.
+- **Does:** find manufacturing plants, warehouses, distribution centers, and
+  fulfillment centers from a company's own web presence; keep the source URL
+  and evidence for every row; label confidence; exclude offices/retail/R&D;
+  stop after a set number of sources.
+- **Does not:** claim perfect coverage of every location, or use unverified
+  third-party sources. Accuracy of the listed facilities is prioritized over
+  finding every possible site.

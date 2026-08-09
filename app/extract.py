@@ -130,31 +130,42 @@ def llm_classify(text: str, source_url: str) -> Optional[dict]:
     provider = os.getenv("LLM_PROVIDER", "").strip().lower()
     if not provider:
         return None
-    # Lazy import so the app imports without these installed.
+
+    # OpenAI-compatible providers. Groq and OpenRouter both speak the OpenAI
+    # chat completions format, so we just swap base_url + key.
+    cfg = {
+        "openai":     {"key": "OPENAI_API_KEY",     "url": None,
+                       "model": os.getenv("LLM_MODEL", "gpt-4o-mini")},
+        "groq":       {"key": "GROQ_API_KEY",       "url": "https://api.groq.com/openai/v1",
+                       "model": os.getenv("LLM_MODEL", os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"))},
+        "openrouter": {"key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1",
+                       "model": os.getenv("LLM_MODEL", os.getenv("OPENROUTER_MODEL", "meta-llama/llama-3.1-8b-instruct:free"))},
+    }.get(provider)
+    if not cfg or not os.getenv(cfg["key"]):
+        return None
+
     try:
-        if provider == "openai":
-            from openai import OpenAI
-            client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-            sys_prompt = (
-                "You extract official company facilities from text. "
-                "Return JSON: list of {name, facility_type, address, city, region, country}. "
-                "facility_type in: Manufacturing Plant, Warehouse, Distribution Center, "
-                "Fulfillment Center, Office, Retail Store, R&D / Lab, Unknown. "
-                "Exclude offices, retail, R&D unless clearly a production/shipping site. "
-                "Only output JSON."
-            )
-            resp = client.chat.completions.create(
-                model=os.getenv("LLM_MODEL", "gpt-4o-mini"),
-                messages=[{"role": "system", "content": sys_prompt},
-                          {"role": "user", "content": _clean(text)[:12000]}],
-                temperature=0,
-            )
-            import json
-            raw = resp.choices[0].message.content or "[]"
-            return json.loads(raw)
+        from openai import OpenAI
+        client = OpenAI(api_key=os.getenv(cfg["key"]), base_url=cfg["url"])
+        sys_prompt = (
+            "You extract official company facilities from text. "
+            "Return JSON: list of {name, facility_type, address, city, region, country}. "
+            "facility_type in: Manufacturing Plant, Warehouse, Distribution Center, "
+            "Fulfillment Center, Office, Retail Store, R&D / Lab, Unknown. "
+            "Exclude offices, retail, R&D unless clearly a production/shipping site. "
+            "Only output JSON."
+        )
+        resp = client.chat.completions.create(
+            model=cfg["model"],
+            messages=[{"role": "system", "content": sys_prompt},
+                      {"role": "user", "content": _clean(text)[:12000]}],
+            temperature=0,
+        )
+        import json
+        raw = resp.choices[0].message.content or "[]"
+        return json.loads(raw)
     except Exception:
         return None
-    return None
 
 
 # --------------------------------------------------------------------------
