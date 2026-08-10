@@ -11,21 +11,18 @@ link; it looks like `https://something.streamlit.app`.)
 
 ## 2. Enter a company
 
-Two boxes at the top:
+One box at the top:
 
-- **Company name** — optional. Type the company's name (e.g. `Acme
-  Manufacturing`) so the report is labelled clearly.
-- **Domain** — required. Type the company's website domain only, with no
+- **Company domain** — required. Type the company's website domain only, with no
   `https://` or `www.`. Example: `acme.com`.
+
+That is the only input. The agent handles everything else.
 
 ## 3. Run it
 
-Press the **Discover facilities** button.
+Press the **Discover facilities** button (or it runs on submit). The agent then
+works autonomously:
 
-A progress bar shows how many official sources have been checked. The tool only
-scans a fixed number of the company's own web pages (homepage, career pages,
-sitemaps, linked PDFs, and a few subdomains), then stops. It does not run
-endless research.
 
 ## 4. Read the results
 

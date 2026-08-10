@@ -24,12 +24,20 @@ CAREER_PATHS = [
     "/company/careers", "/work-with-us", "/join-us",
 ]
 PDF_LINK_RE = re.compile(r'href=["\']([^"\']+\.pdf)["\']', re.IGNORECASE)
+SPREADSHEET_LINK_RE = re.compile(
+    r'href=["\']([^"\']+\.(?:csv|xlsx?|tsv))["\']', re.IGNORECASE)
 SITEMAP_LINK_RE = re.compile(r'<loc>([^<]+\.xml)</loc>', re.IGNORECASE)
 
 # Common subdomains that often host facility / location content.
 SUBDOMAIN_GUESSES = [
     "www", "locations", "facilities", "plants", "warehouses", "distribution",
     "logistics", "ops", "operations", "supply", "supplier", "portal", "careers",
+]
+
+# Supplier portals / routing guides often list facility addresses.
+SUPPLIER_PATHS = [
+    "/suppliers", "/supplier-portal", "/routing-guide", "/logistics",
+    "/distribution-network", "/network", "/locations",
 ]
 
 
@@ -94,14 +102,34 @@ def discover_sources(domain: str, max_sources: int = 12) -> list:
     for p in CAREER_PATHS:
         add(base + p, f"Careers ({p})", "career")
 
+    # 3b. Supplier portals / routing guides (facility addresses for logistics)
+    for p in SUPPLIER_PATHS:
+        add(base + p, f"Supplier/Routing ({p})", "html")
+
     # 4. Subdomain guesses
     for sub in SUBDOMAIN_GUESSES:
         add(f"https://{sub}.{netloc}", f"Subdomain {sub}", "subdomain")
 
-    # 5. PDFs linked from homepage
+    # 5. PDFs + spreadsheets linked from homepage
     if home_text:
         for m in PDF_LINK_RE.finditer(home_text):
             add(urljoin(base, m.group(1)), "PDF", "pdf")
+        for m in SPREADSHEET_LINK_RE.finditer(home_text):
+            add(urljoin(base, m.group(1)), "Spreadsheet", "spreadsheet")
+
+    # 6. Interactive maps / underlying APIs (embedded GeoJSON or map endpoints)
+    for m in re.finditer(
+        r'(?:src|data-|href)=["\']([^"\']*(?:map|geojson|/api/|locations\.json)[^"\']*)["\']',
+        home_text or "",
+    ):
+        add(urljoin(base, m.group(1)), "Map/API", "map")
+
+    # 7. JavaScript-rendered app shells (SPA) — flagged for the renderer
+    for m in re.finditer(
+        r'(?:src|href)=["\']([^"\']*(?:/app/|/locations|/network)[^"\']*)["\']',
+        home_text or "",
+    ):
+        add(urljoin(base, m.group(1)), "JS app", "js")
 
     # respect the cap: official sources only (drop raw subdomain guesses that
     # duplicate the root, keep ordered by likely value)

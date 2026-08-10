@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from .crawl import discover_sources, fetch
 from .extract import (
     extract_from_career, extract_from_html, extract_from_map, extract_from_pdf,
+    EXTRACTORS,
 )
 from .models import Facility, Finding, SourceStatus
 
@@ -49,6 +50,7 @@ def _extract_for(finding: SourceStatus) -> Finding:
             note=err or f"HTTP {status}", http_status=status,
         )
     try:
+        extractor = EXTRACTORS.get(finding.crawler, extract_from_html)
         if finding.crawler == "pdf":
             facs = extract_from_pdf(text, finding.url)
         elif finding.crawler == "career":
@@ -56,7 +58,7 @@ def _extract_for(finding: SourceStatus) -> Finding:
         elif finding.crawler == "map":
             facs = extract_from_map(text, finding.url)
         else:
-            facs = extract_from_html(text, finding.url, finding.label)
+            facs = extractor(text, finding.url, finding.label)
         note = f"{len(facs)} candidate(s)"
     except Exception as exc:
         return Finding(

@@ -64,7 +64,13 @@ ADDRESS_RE = re.compile(
 )
 
 CITY_STATE_RE = re.compile(
-    r"\b([A-Z][a-zA-Z]+(?:\s[A-Z][a-zA-Z]+)?),\s*([A-Z]{2})\s*\d{5}(?:-\d{4})?",
+    r"\b([A-Z][a-zA-Z]+(?:\\s[A-Z][a-zA-Z]+)?),\\s*([A-Z]{2})\\s*\\d{5}(?:-\\d{4})?",
+)
+# Zip-optional variant for alt text / captions where only "City ST" appears.
+# City is the single capitalized word immediately before the 2-cap state;
+# street-type words are excluded so "Industrial Pkwy Columbus OH" -> Columbus, OH.
+CITY_STATE_LOOSE_RE = re.compile(
+    r"\b([A-Z][a-zA-Z]+)\s+([A-Z]{2})(?!\w)",
 )
 
 # Map markers / data attributes sometimes carry a type label.
@@ -299,3 +305,157 @@ def _extract_blocks(text: str, source_url: str, crawler: str, label: str, streng
                 extracted_from=crawler,
             ))
     return facilities
+
+
+# --------------------------------------------------------------------------
+# Additional content types the client's job explicitly requires
+# --------------------------------------------------------------------------
+
+# The seven reusable extraction surfaces named in the job post.
+SOURCE_TYPES = [
+    "Standard HTML pages",
+    "JavaScript-rendered pages",
+    "Interactive maps and underlying APIs",
+    "PDFs and spreadsheets",
+    "Images or hover-card graphics",
+    "Career portals and job postings",
+    "Supplier portals and routing guides",
+]
+
+
+def extract_from_js(html: str, source_url: str, label: str = "JS page") -> list:
+    """JavaScript-rendered page. Same logic as HTML once a renderer
+    (Playwright/Selenium) has produced the final DOM text."""
+    return extract_from_html(html, source_url, label)
+
+
+def extract_from_spreadsheet(text: str, source_url: str, label: str = "Spreadsheet") -> list:
+    """CSV / TSV / XLSX dumped to text. Each data row may carry an address,
+    city, state, and a facility-type hint in a header or cell."""
+    import csv
+    import io
+
+    facilities: list = []
+    reader = csv.reader(io.StringIO(text))
+    rows = [r for r in reader if r]
+    if not rows:
+        return facilities
+
+    header = [h.lower() for h in rows[0]]
+    addr_idx = next((i for i, h in enumerate(header)
+                     if re.search(r"address|location|street", h)), None)
+    city_idx = next((i for i, h in enumerate(header) if "city" in h), None)
+    region_idx = next((i for i, h in enumerate(header)
+                       if re.search(r"state|region|province", h)), None)
+    type_idx = next((i for i, h in enumerate(header)
+                     if re.search(r"type|facility|kind|category", h)), None)
+
+    for row in rows[1:]:
+        if not any(row):
+            continue
+        blob = " ".join(row)
+        # Only rows that look like a facility (address OR city+state OR type).
+        if not (addr_idx is not None and len(row) > addr_idx and row[addr_idx].strip()
+                or (city_idx is not None and region_idx is not None
+                    and len(row) > max(city_idx, region_idx)
+                    and row[city_idx].strip() and row[region_idx].strip())
+                or re.search(r"plant|warehouse|distribution|fulfillment|office|retail", blob, re.I)):
+            continue
+        addr = row[addr_idx].strip() if addr_idx is not None and len(row) > addr_idx else ""
+        city = row[city_idx].strip() if city_idx is not None and len(row) > city_idx else ""
+        region = row[region_idx].strip() if region_idx is not None and len(row) > region_idx else ""
+        raw_type = row[type_idx].strip() if type_idx is not None and len(row) > type_idx else ""
+        ftype = classify_type(blob) if not raw_type else classify_type(raw_type)
+        # Normalize a bare 2-letter state to region if address lacked it.
+        cs = CITY_STATE_RE.search(addr)
+        if cs:
+            city = city or cs.group(1)
+            region = region or cs.group(2)
+        facilities.append(Facility(
+            name=row[0].strip() if row and row[0].strip() else "Unnamed facility",
+            facility_type=ftype,
+            address=addr, city=city, region=region,
+            source_url=source_url,
+            confidence=_confidence_for(bool(addr), ftype != "Unknown", 3),
+            status="excluded" if ftype in EXCLUDED_TYPES else "review",
+            evidence=blob[:160],
+            extracted_from="spreadsheet",
+        ))
+    return facilities
+
+
+def extract_from_image(text: str, source_url: str, label: str = "Image/hover-card") -> list:
+    """Images and hover-card graphics. We can't OCR a bitmap headlessly, but the
+    data the image *represents* almost always lives in nearby markup: an alt
+    attribute, a caption, a data-* attribute, or embedded GeoJSON / map JSON.
+    We pull facility rows from that adjacent structured text."""
+    facilities: list = []
+
+    # 1) alt / caption / figcaption text near the image.
+    img_text = " ".join(re.findall(r'alt="([^"]*)"', text, re.I))
+    img_text += " " + " ".join(re.findall(r"<figcaption>([^<]*)</figcaption>", text, re.I))
+    img_text += " " + " ".join(re.findall(r'data-[a-z-]*="([^"]*(?:plant|warehouse|distribution|fulfillment|address|city)[^"]*)"', text, re.I))
+    if img_text.strip():
+        facs = _extract_blocks(_clean(img_text), source_url, "image", label, strength=2)
+        # alt text often has "City ST" without a full street address.
+        if not any(f.address for f in facs):
+            for m in CITY_STATE_LOOSE_RE.finditer(_clean(img_text)):
+                city, region = m.group(1), m.group(2)
+                # classify from a local window, not the whole img_text, so a
+                # different facility's signal (e.g. "distribution center")
+                # cannot contaminate this row. The type hint (e.g. "Plant")
+                # sits before the city, so widen backward and keep forward tiny.
+                start = max(0, m.start() - 50)
+                end = m.end() + 5
+                sent = _clean(img_text)[start:end]
+                ftype = classify_type(sent)
+                facs.append(Facility(
+                    name=f"{city} ({region})",
+                    facility_type=ftype,
+                    city=city, region=region,
+                    source_url=source_url,
+                    confidence=_confidence_for(False, ftype != "Unknown", 2),
+                    status="excluded" if ftype in EXCLUDED_TYPES else "review",
+                    evidence=sent.strip()[:160],
+                    extracted_from="image",
+                ))
+        facilities.extend(facs)
+
+    # 2) embedded map JSON / GeoJSON near the image (coordinates + properties).
+    for m in re.finditer(r'("type"\s*:\s*"(?:Feature|Point|geojson|facility)"[^}]*)', text, re.I):
+        blob = m.group(1)
+        props = re.search(r'"properties"\s*:\s*\{([^}]*)\}', blob, re.I)
+        addr_m = re.search(r'(?:address|street|location)\s*[:=]\s*"([^"]+)"', blob, re.I)
+        city_m = re.search(r'(?:city)\s*[:=]\s*"([^"]+)"', blob, re.I)
+        region_m = re.search(r'(?:state|region)\s*[:=]\s*"([A-Z]{2})"', blob, re.I)
+        name_m = re.search(r'(?:name|title|label)\s*[:=]\s*"([^"]+)"', blob, re.I)
+        if addr_m or (city_m and region_m):
+            addr = addr_m.group(1) if addr_m else ""
+            sent = _clean((props.group(1) if props else blob))
+            ftype = classify_type(sent)
+            facilities.append(Facility(
+                name=name_m.group(1) if name_m else "Map marker",
+                facility_type=ftype,
+                address=addr,
+                city=city_m.group(1) if city_m else "",
+                region=region_m.group(1) if region_m else "",
+                source_url=source_url,
+                confidence=_confidence_for(bool(addr), ftype != "Unknown", 3),
+                status="excluded" if ftype in EXCLUDED_TYPES else "review",
+                evidence=sent[:160],
+                extracted_from="image",
+            ))
+    return facilities
+
+
+# Dispatch table: crawler tag -> extractor. Centralizes the 7 surfaces.
+EXTRACTORS = {
+    "html": extract_from_html,
+    "js": extract_from_js,
+    "pdf": extract_from_pdf,
+    "career": extract_from_career,
+    "map": extract_from_map,
+    "spreadsheet": extract_from_spreadsheet,
+    "image": extract_from_image,
+    "sitemap": extract_from_html,
+}
