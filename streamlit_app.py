@@ -1,8 +1,10 @@
-"""Facility Discovery — Streamlit UI.
+"""Facility Discovery — Streamlit UI (agent style).
 
-Company-agnostic facility finder. Input a company name + domain, get a
-substantial list of highly reliable, officially supported facilities with the
-exact source URL and evidence preserved for every row.
+One input panel: a company domain. Press go, and the agent does the rest:
+discovers official sources, extracts facilities from each content type,
+classifies, excludes offices/retail/R&D, grades confidence, dedupes, and
+presents a source-cited report with CSV export. No per-company setup, no
+options to fiddle with.
 """
 
 from __future__ import annotations
@@ -31,58 +33,63 @@ st.markdown(
       .pill-high {background:#12603a; color:#8ff0bd;}
       .pill-med  {background:#5d4711; color:#ffd88a;}
       .pill-low  {background:#5c1f26; color:#ffb3bd;}
-      .hint {color:#8a8f98; font-size:0.83rem;}
     </style>
     """, unsafe_allow_html=True,
 )
 
 st.title("Facility Discovery")
 st.caption(
-    "Enter a company name and domain. The system finds manufacturing plants, "
-    "warehouses, distribution centers, and fulfillment centers from the company's "
-    "own web presence, with source URLs and evidence preserved for every row."
+    "One input. Enter a company domain and the agent finds its manufacturing "
+    "plants, warehouses, distribution centers, and fulfillment centers from the "
+    "company's own web presence, with the source URL and evidence kept for every row."
 )
 
-c1, c2 = st.columns([3, 2])
-with c1:
-    company = st.text_input("Company name", placeholder="Acme Manufacturing",
-                            label_visibility="collapsed")
-with c2:
-    domain = st.text_input("Domain", placeholder="acme.com",
-                           label_visibility="collapsed")
-
-with st.expander("Options", expanded=False):
-    max_sources = st.slider("Max official sources to scan", 4, 30, 12, step=1,
-                            help="Stop after this many official sources, not open-ended.")
-    use_llm = st.checkbox("Use LLM classification (needs OPENAI_API_KEY)", value=False,
-                          help="Off = fast deterministic heuristics. On = LLM extraction if key set.")
-    if use_llm:
-        os.environ["LLM_PROVIDER"] = "openai"
-    else:
-        os.environ.pop("LLM_PROVIDER", None)
-
+# ---- single input panel ----
+domain = st.text_input(
+    "Company domain",
+    placeholder="acme.com",
+    label_visibility="collapsed",
+    help="Just the domain. The agent handles the rest.",
+)
 go = st.button("Discover facilities", type="primary", use_container_width=True)
 
 if go and domain.strip():
-    bar = st.progress(0.0, text="Discovering sources…")
+    # Agent picks sane defaults. LLM auto-engages only if a key is present.
+    if not os.getenv("LLM_PROVIDER"):
+        for env_key in ("OPENAI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"):
+            if os.getenv(env_key):
+                os.environ["LLM_PROVIDER"] = {
+                    "OPENAI_API_KEY": "openai",
+                    "GROQ_API_KEY": "groq",
+                    "OPENROUTER_API_KEY": "openrouter",
+                }[env_key]
+                break
+
+    bar = st.progress(0.0, text="Agent working…")
     started = time.time()
 
     def on_progress(done, total, label):
-        bar.progress(done / max(total, 1), text=f"{done}/{total} · {label}")
+        bar.progress(done / max(total, 1), text=f"Agent: {done}/{total} · {label}")
 
-    with st.spinner("Scanning official sources…"):
+    with st.spinner("Discovering official sources and extracting facilities…"):
         result = run_discovery(
-            domain.strip(), company=company.strip(),
-            max_sources=max_sources, progress=on_progress,
+            domain.strip(), company="", max_sources=12, progress=on_progress,
         )
     bar.empty()
+
+    mode = os.getenv("LLM_PROVIDER", "heuristic")
+    st.success(
+        f"Done. Scanned {result['sources_scanned']} official sources in "
+        f"{result['elapsed']}s, found {result['official_count']} facilities, "
+        f"excluded {result['excluded_count']}, using {mode} extraction."
+    )
     st.session_state.result = result
 elif go and not domain.strip():
-    st.error("Enter a domain to scan.")
+    st.error("Enter a company domain to start.")
 
 result = st.session_state.get("result")
 if not result:
-    st.info("Enter a company domain and press **Discover facilities**.")
+    st.info("Enter a company domain above and press **Discover facilities**.")
     st.stop()
 
 # ---- top-line metrics ----
@@ -101,21 +108,22 @@ m4.metric("Sources failed", result["sources_failed"])
 
 st.divider()
 
-# ---- filters ----
+# ---- results ----
 tab_off, tab_exc, tab_src = st.tabs(["Official facilities", "Excluded", "Source audit"])
 
 with tab_off:
     view = result["official"]
-    ftype = st.multiselect("Filter by type",
-                           ["Manufacturing Plant", "Warehouse",
-                            "Distribution Center", "Fulfillment Center", "Unknown"],
-                           default=[])
+    ftype = st.multiselect(
+        "Filter by type",
+        ["Manufacturing Plant", "Warehouse", "Distribution Center",
+         "Fulfillment Center", "Unknown"], default=[],
+    )
     if ftype:
         view = [f for f in view if f.facility_type in ftype]
     st.caption(f"Showing {len(view)} of {len(result['official'])} official")
     for f in sorted(view, key=lambda x: {"high": 0, "medium": 1, "low": 2}[x.confidence]):
         head = (f"**{f.name}** · {f.facility_type} · "
-                f"{f.city}{', '+f.region if f.region else ''}")
+                f"{f.city}{', ' + f.region if f.region else ''}")
         with st.expander(head, expanded=False):
             a, b, c = st.columns(3)
             a.markdown(f"**Address:** {f.address or '—'}")
@@ -128,11 +136,13 @@ with tab_off:
             st.caption(f"Evidence: {f.evidence}")
 
 with tab_exc:
+    st.caption("Filtered out so the official list stays reliable.")
     for f in result["excluded"]:
         st.markdown(f"- {f.name} · **{f.facility_type}** · {f.city} — "
                     f"[source]({f.source_url})")
 
 with tab_src:
+    st.caption("Every source the agent checked, with status.")
     for fnd in result["findings"]:
         icon = "✅" if fnd.status == "confirmed" else "⚠️" if fnd.status == "failed" else "🔍"
         st.markdown(f"{icon} **{fnd.label}** ({fnd.crawler}) · "
@@ -155,4 +165,4 @@ if not export.empty:
         mime="text/csv",
     )
 else:
-    st.caption("No official facilities extracted. Try a different domain or enable LLM mode.")
+    st.caption("No official facilities extracted. Try a different domain.")
